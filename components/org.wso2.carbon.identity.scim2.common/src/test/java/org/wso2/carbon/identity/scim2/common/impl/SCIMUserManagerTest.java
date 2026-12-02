@@ -1239,11 +1239,15 @@ public class SCIMUserManagerTest {
 
         when(mockedRoleManagementServiceV2.getUserListOfRoles(anyString(), anyInt(), anyInt(), nullable(String.class), nullable(String.class), anyString(), anyString()))
                 .thenReturn(userBasicInfoList);
+        // The total must come from the count API, not from the size of the returned page.
+        when(mockedRoleManagementServiceV2.getUserCountOfRoles(anyString(), anyString(), anyString()))
+                .thenReturn(150);
 
         CommonTestUtils.initPrivilegedCarbonContext();
 
         UsersGetResponse result = scimUserManager.listUsersWithGET(node, 1, 10, null, null, domain, new HashMap<>());
         assertEquals(result.getUsers().size(), userBasicInfoList.size());
+        assertEquals(result.getTotalUsers(), 150);
     }
 
     @Test(expectedExceptions = BadRequestException.class)
