@@ -8182,8 +8182,7 @@ public class SCIMUserManager implements UserManager {
                 users.add(user);
             }
             filteredUsers.addAll(getFilteredUserDetails(users, requiredAttributes));
-            int totalResults = roleManagementService.getUserListOfRoles(filter, Integer.MAX_VALUE, 0, null, null,
-                    tenantDomain, domainName).size();
+            int totalResults = roleManagementService.getUserCountOfRoles(filter, tenantDomain, domainName);
             return getDetailedUsers(filteredUsers, totalResults);
         } catch (IdentityRoleManagementClientException e) {
             throw new BadRequestException(e.getMessage(), ResponseCodeConstants.INVALID_FILTER);
