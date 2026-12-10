@@ -41,6 +41,8 @@ import org.wso2.carbon.context.model.OperationScopeSet;
 import org.wso2.carbon.identity.compatibility.settings.core.CompatibilitySettingsManagerImpl;
 import org.wso2.carbon.identity.compatibility.settings.core.exception.CompatibilitySettingException;
 import org.wso2.carbon.identity.compatibility.settings.core.model.CompatibilitySetting;
+import org.wso2.carbon.identity.compatibility.settings.core.model.CompatibilitySettingGroup;
+import org.wso2.carbon.identity.compatibility.settings.core.service.CompatibilitySettingsService;
 import org.wso2.carbon.identity.application.authentication.framework.util.FrameworkUtils;
 import org.wso2.carbon.identity.application.common.IdentityApplicationManagementException;
 import org.wso2.carbon.identity.application.common.model.InboundProvisioningConfig;
@@ -55,6 +57,7 @@ import org.wso2.carbon.identity.claim.metadata.mgt.util.ClaimConstants;
 import org.wso2.carbon.identity.common.testng.WithCarbonHome;
 import org.wso2.carbon.identity.configuration.mgt.core.ConfigurationManager;
 import org.wso2.carbon.identity.core.context.IdentityContext;
+import org.wso2.carbon.identity.core.context.model.Flow;
 import org.wso2.carbon.identity.core.context.model.UserActor;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
@@ -136,6 +139,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import javax.servlet.http.HttpServletResponse;
@@ -205,6 +209,8 @@ public class SCIMUserManagerTest {
     private static final String COMPATIBILITY_SETTING_GROUP_SCIM2 = "scim2";
     private static final String COMPATIBILITY_SETTING_DISABLE_PASSWORD_UPDATE_IN_ME_ENDPOINT =
             "disablePasswordUpdateInMeEndpoint";
+    private static final String COMPATIBILITY_SETTING_ENFORCE_READ_ONLY_ATTRIBUTES =
+            "enforceReadOnlyAttributes";
 
     @Mock
     private AbstractUserStoreManager mockedUserStoreManager;
@@ -2186,6 +2192,110 @@ public class SCIMUserManagerTest {
 
         assertTrue(result == updatedUser);
         verify(scimUserManager, times(1)).updateUser(any(User.class), anyMap());
+    }
+
+    @DataProvider(name = "readOnlyAttributesValidationData")
+    public Object[][] readOnlyAttributesValidationData() {
+
+        String endUserProfile = ClaimConstants.DefaultAllowedClaimProfile.END_USER.getProfileName();
+        String consoleProfile = ClaimConstants.DefaultAllowedClaimProfile.CONSOLE.getProfileName();
+        return new Object[][]{
+                // Initiating persona, enforce setting value, is Me endpoint block list checked, validated profile.
+                {Flow.InitiatingPersona.USER, "true", true, endUserProfile},
+                {Flow.InitiatingPersona.USER, "false", true, null},
+                {Flow.InitiatingPersona.ADMIN, "true", false, consoleProfile},
+                {Flow.InitiatingPersona.ADMIN, "false", false, null},
+                {Flow.InitiatingPersona.APPLICATION, "true", false, consoleProfile},
+                {Flow.InitiatingPersona.APPLICATION, "false", false, null},
+                {Flow.InitiatingPersona.SYSTEM, "true", false, null}
+        };
+    }
+
+    @Test(dataProvider = "readOnlyAttributesValidationData")
+    public void testValidateClaimsBeingUpdated(Flow.InitiatingPersona initiatingPersona, String enforceSettingValue,
+                                               boolean isMeEndpointBlockListChecked, String validatedProfile)
+            throws Exception {
+
+        mockEnforceReadOnlyAttributesSetting(enforceSettingValue);
+        Set<String> claimsBeingUpdated = new HashSet<>(Collections.singletonList("http://wso2.org/claims/mobile"));
+
+        invokeValidateClaimsBeingUpdated(initiatingPersona, claimsBeingUpdated);
+
+        scimCommonUtils.verify(() -> SCIMCommonUtils.validateBlockedClaimsForMeEndpoint(claimsBeingUpdated),
+                times(isMeEndpointBlockListChecked ? 1 : 0));
+        if (validatedProfile != null) {
+            scimCommonUtils.verify(() -> SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(
+                    claimsBeingUpdated, validatedProfile, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME), times(1));
+        } else {
+            scimCommonUtils.verify(() -> SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(
+                    anySet(), anyString(), anyString()), never());
+        }
+    }
+
+    @Test
+    public void testValidateClaimsBeingUpdatedPropagatesReadOnlyClaimError() throws Exception {
+
+        mockEnforceReadOnlyAttributesSetting("true");
+        Set<String> claimsBeingUpdated = new HashSet<>(Collections.singletonList("http://wso2.org/claims/mobile"));
+        BadRequestException readOnlyClaimError = new BadRequestException(
+                "The following claims are read-only and cannot be updated: http://wso2.org/claims/mobile",
+                ResponseCodeConstants.MUTABILITY);
+        scimCommonUtils.when(() -> SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(
+                anySet(), anyString(), anyString())).thenThrow(readOnlyClaimError);
+
+        try {
+            invokeValidateClaimsBeingUpdated(Flow.InitiatingPersona.APPLICATION, claimsBeingUpdated);
+            Assert.fail("Expected BadRequestException to be thrown.");
+        } catch (InvocationTargetException e) {
+            assertTrue(e.getCause() == readOnlyClaimError);
+        }
+    }
+
+    @Test
+    public void testValidateClaimsBeingUpdatedWhenCompatibilitySettingRetrievalFails() throws Exception {
+
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+        scimCommonComponentHolder.when(SCIMCommonComponentHolder::getCompatibilitySettingsService)
+                .thenReturn(compatibilitySettingsService);
+        when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(
+                eq(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME),
+                eq(COMPATIBILITY_SETTING_GROUP_SCIM2),
+                eq(COMPATIBILITY_SETTING_ENFORCE_READ_ONLY_ATTRIBUTES)))
+                .thenThrow(mock(CompatibilitySettingException.class));
+
+        invokeValidateClaimsBeingUpdated(Flow.InitiatingPersona.ADMIN,
+                new HashSet<>(Collections.singletonList("http://wso2.org/claims/mobile")));
+
+        scimCommonUtils.verify(() -> SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(
+                anySet(), anyString(), anyString()), never());
+    }
+
+    private void mockEnforceReadOnlyAttributesSetting(String settingValue) throws Exception {
+
+        CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
+        scimCommonComponentHolder.when(SCIMCommonComponentHolder::getCompatibilitySettingsService)
+                .thenReturn(compatibilitySettingsService);
+        CompatibilitySettingGroup settingGroup = new CompatibilitySettingGroup();
+        settingGroup.setSettingGroup(COMPATIBILITY_SETTING_GROUP_SCIM2);
+        settingGroup.addSetting(COMPATIBILITY_SETTING_ENFORCE_READ_ONLY_ATTRIBUTES, settingValue);
+        CompatibilitySetting compatibilitySetting = new CompatibilitySetting();
+        compatibilitySetting.addCompatibilitySetting(settingGroup);
+        when(compatibilitySettingsService.getCompatibilitySettingsByGroupAndSetting(
+                eq(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME),
+                eq(COMPATIBILITY_SETTING_GROUP_SCIM2),
+                eq(COMPATIBILITY_SETTING_ENFORCE_READ_ONLY_ATTRIBUTES)))
+                .thenReturn(compatibilitySetting);
+    }
+
+    private void invokeValidateClaimsBeingUpdated(Flow.InitiatingPersona initiatingPersona,
+                                                  Set<String> claimsBeingUpdated) throws Exception {
+
+        SCIMUserManager scimUserManager = new SCIMUserManager(mockedUserStoreManager,
+                mockClaimMetadataManagementService, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+        Method validateClaimsBeingUpdated = SCIMUserManager.class.getDeclaredMethod("validateClaimsBeingUpdated",
+                Flow.InitiatingPersona.class, Set.class);
+        validateClaimsBeingUpdated.setAccessible(true);
+        validateClaimsBeingUpdated.invoke(scimUserManager, initiatingPersona, claimsBeingUpdated);
     }
 
     @DataProvider(name = "temporalDataTypes")
