@@ -30,6 +30,7 @@ import org.wso2.carbon.identity.claim.metadata.mgt.ClaimMetadataManagementServic
 import org.wso2.carbon.identity.claim.metadata.mgt.exception.ClaimMetadataException;
 import org.wso2.carbon.identity.claim.metadata.mgt.model.ExternalClaim;
 import org.wso2.carbon.identity.claim.metadata.mgt.model.LocalClaim;
+import org.wso2.carbon.identity.claim.metadata.mgt.util.ClaimConstants;
 import org.wso2.carbon.identity.configuration.mgt.core.exception.ConfigurationManagementException;
 import org.wso2.carbon.identity.configuration.mgt.core.model.Attribute;
 import org.wso2.carbon.identity.configuration.mgt.core.model.Resource;
@@ -1514,5 +1515,61 @@ public class SCIMCommonUtils {
                             + String.join(", ", restrictedClaimsFound),
                     ResponseCodeConstants.MUTABILITY);
         }
+    }
+
+    /**
+     * Validates that none of the provided local claim URIs are marked as read-only for the given attribute profile.
+     *
+     * @param localClaimUris Set of local claim URIs that are about to be updated.
+     * @param profileName    Attribute profile name (e.g., "console", "endUser").
+     * @param tenantDomain   Tenant domain.
+     * @throws BadRequestException If one or more of the provided claims are read-only for the attribute profile.
+     * @throws CharonException     If an error occurs while retrieving the local claims.
+     */
+    public static void validateReadOnlyClaimsForAttributeProfile(Set<String> localClaimUris, String profileName,
+                                                                 String tenantDomain)
+            throws BadRequestException, CharonException {
+
+        if (localClaimUris == null || localClaimUris.isEmpty()) {
+            return;
+        }
+
+        List<LocalClaim> tenantLocalClaims;
+        try {
+            tenantLocalClaims = SCIMCommonComponentHolder.getClaimManagementService().getLocalClaims(tenantDomain);
+        } catch (ClaimMetadataException e) {
+            throw new CharonException("Error while retrieving local claims of tenant: " + tenantDomain, e);
+        }
+        String readOnlyProfilePropertyKey = ClaimConstants.PROFILES_CLAIM_PROPERTY_PREFIX + profileName +
+                ClaimConstants.CLAIM_PROFILE_PROPERTY_DELIMITER + ClaimConstants.READ_ONLY_PROPERTY;
+        List<String> readOnlyClaimsFound = tenantLocalClaims.stream()
+                .filter(localClaim -> localClaimUris.contains(localClaim.getClaimURI()))
+                .filter(localClaim -> isReadOnlyForAttributeProfile(localClaim, readOnlyProfilePropertyKey))
+                .map(LocalClaim::getClaimURI)
+                .sorted()
+                .collect(Collectors.toList());
+        if (!readOnlyClaimsFound.isEmpty()) {
+            throw new BadRequestException(
+                    "The following claims are read-only and cannot be updated: "
+                            + String.join(", ", readOnlyClaimsFound),
+                    ResponseCodeConstants.MUTABILITY);
+        }
+    }
+
+    /**
+     * Checks whether the local claim is read-only for the attribute profile. A profile without its own read-only
+     * value inherits the global read-only value of the claim.
+     *
+     * @param localClaim                 Local claim.
+     * @param readOnlyProfilePropertyKey Read-only property key of the attribute profile.
+     * @return True if the claim is read-only for the attribute profile.
+     */
+    private static boolean isReadOnlyForAttributeProfile(LocalClaim localClaim, String readOnlyProfilePropertyKey) {
+
+        String profileReadOnlyValue = localClaim.getClaimProperty(readOnlyProfilePropertyKey);
+        if (StringUtils.isNotBlank(profileReadOnlyValue)) {
+            return Boolean.parseBoolean(profileReadOnlyValue);
+        }
+        return Boolean.parseBoolean(localClaim.getClaimProperty(ClaimConstants.READ_ONLY_PROPERTY));
     }
 }
