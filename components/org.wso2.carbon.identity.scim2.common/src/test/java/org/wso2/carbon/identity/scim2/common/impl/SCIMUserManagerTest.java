@@ -1183,6 +1183,75 @@ public class SCIMUserManagerTest {
     }
 
     @Test
+    public void testPaginatedFilteringWithIdentityAndNonIdentityClaims() throws Exception {
+
+        org.wso2.carbon.user.core.common.User testUser1 = new org.wso2.carbon.user.core.common.User(UUID.randomUUID()
+                .toString(), "testUser1", "testUser1");
+        testUser1.setUserStoreDomain("PRIMARY");
+        List<org.wso2.carbon.user.core.common.User> filteredUsers = new ArrayList<>();
+        filteredUsers.add(testUser1);
+
+        Map<String, String> scimToLocalClaimMap = new HashMap<>();
+        scimToLocalClaimMap.put("urn:ietf:params:scim:schemas:core:2.0:User:userName",
+                "http://wso2.org/claims/username");
+        scimToLocalClaimMap.put("urn:ietf:params:scim:schemas:core:2.0:id", "http://wso2.org/claims/userid");
+        scimCommonUtils.when(() -> SCIMCommonUtils.getSCIMtoLocalMappings()).thenReturn(scimToLocalClaimMap);
+        scimCommonUtils.when(() -> SCIMCommonUtils.convertLocalToSCIMDialect(anyMap(), anyMap()))
+                .thenReturn(new HashMap<String, String>() {{
+                    put(SCIMConstants.CommonSchemaConstants.ID_URI, "1f70378a-69bb-49cf-aa51-a0493c09110c");
+                }});
+
+        int count = 10;
+        when(mockedUserStoreManager.getPaginatedUserListWithID(any(Condition.class), anyString(), anyString(),
+                eq(count), anyInt(), nullable(String.class), nullable(String.class)))
+                .thenReturn(new PaginatedUserResponse(filteredUsers));
+        when(mockedUserStoreManager.getRoleListOfUserWithID(anyString())).thenReturn(new ArrayList<>());
+        when(mockedUserStoreManager.getSecondaryUserStoreManager("PRIMARY")).thenReturn(mockedUserStoreManager);
+        when(mockedUserStoreManager.isSCIMEnabled()).thenReturn(true);
+        when(mockedUserStoreManager.getRealmConfiguration()).thenReturn(mockedRealmConfig);
+        when(mockedRealmConfig.getUserStoreProperty(UserCoreConstants.RealmConfig.PROPERTY_MAX_USER_LIST))
+                .thenReturn("100");
+        identityTenantUtil.when(IdentityTenantUtil::getRealmService).thenReturn(mockRealmService);
+        when(mockRealmService.getBootstrapRealmConfiguration()).thenReturn(mockedRealmConfig);
+        identityUtil.when(IdentityUtil::isGroupsVsRolesSeparationImprovementsEnabled).thenReturn(false);
+        when(mockedClaimManager.getAllClaimMappings(anyString())).thenReturn(getTestClaimMappings());
+
+        // name.givenName maps to a user store claim and emails maps to an identity claim.
+        String identityLocalClaim = "http://wso2.org/claims/identity/accountDisabled";
+        Map<String, String> claimProperties = new HashMap<String, String>() {{
+            put("SupportedByDefault", "true");
+            put("ReadOnly", "true");
+        }};
+        List<LocalClaim> localClaimList = new ArrayList<LocalClaim>() {{
+            add(new LocalClaim(GIVEN_NAME_LOCAL_CLAIM, Collections.singletonList(
+                    new AttributeMapping("PRIMARY", "givenName")), claimProperties));
+            add(new LocalClaim(identityLocalClaim, Collections.singletonList(
+                    new AttributeMapping("PRIMARY", "accountDisabled")), claimProperties));
+        }};
+        String claimDialectUri = SCIMCommonConstants.SCIM_USER_CLAIM_DIALECT;
+        List<ExternalClaim> externalClaimList = new ArrayList<ExternalClaim>() {{
+            add(new ExternalClaim(claimDialectUri, claimDialectUri + ":name.givenName", GIVEN_NAME_LOCAL_CLAIM));
+            add(new ExternalClaim(claimDialectUri, claimDialectUri + ":emails", identityLocalClaim));
+        }};
+        when(mockClaimMetadataManagementService.getLocalClaims(anyString())).thenReturn(localClaimList);
+        when(mockClaimMetadataManagementService.getExternalClaims(anyString(), anyString()))
+                .thenReturn(externalClaimList);
+
+        SCIMUserManager scimUserManager = new SCIMUserManager(mockedUserStoreManager,
+                mockClaimMetadataManagementService, "carbon.super");
+        SCIMResourceTypeSchema schema = SCIMResourceSchemaManager.getInstance().getUserResourceSchema();
+        Node node = new FilterTreeManager("name.givenName eq testUser1 and emails eq false", schema).buildTree();
+
+        HashMap<String, Boolean> requiredClaimsMap = new HashMap<>();
+        requiredClaimsMap.put("urn:ietf:params:scim:schemas:core:2.0:User:userName", false);
+
+        // Paginated request (count given, no domain) with both claim types must not be rejected.
+        UsersGetResponse result = scimUserManager.listUsersWithGET(node, 1, count, null, null, null,
+                requiredClaimsMap);
+        assertEquals(result.getUsers().size(), filteredUsers.size());
+    }
+
+    @Test
     public void testFilteringUsersOfGroupWithGET() throws org.wso2.carbon.user.api.UserStoreException,
             IOException, BadRequestException, NotImplementedException, CharonException {
 

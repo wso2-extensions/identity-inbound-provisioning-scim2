@@ -198,7 +198,6 @@ import static org.wso2.carbon.identity.workflow.mgt.util.WorkflowErrorConstants.
         ERROR_CODE_USER_WF_ALREADY_EXISTS;
 import static org.wso2.carbon.identity.workflow.mgt.util.WorkflowErrorConstants.ErrorMessages.
         ERROR_CODE_USER_WF_USER_NOT_FOUND;
-import static org.wso2.carbon.user.core.UserCoreConstants.ClaimTypeURIs.IDENTITY_CLAIM_URI;
 import static org.wso2.carbon.user.core.UserCoreConstants.INTERNAL_ROLES_CLAIM;
 import static org.wso2.carbon.user.core.constants.UserCoreErrorConstants.ErrorMessages.ERROR_CODE_NON_EXISTING_USER;
 
@@ -2492,12 +2491,12 @@ public class SCIMUserManager implements UserManager {
 
         // Handle pagination.
         if (limit > 0) {
-            paginatedUserResult = getMultiAttributeFilteredUsersWithMaxLimit(node, offset, sortBy, sortOrder, domainName, limit,
-                    true);
+            paginatedUserResult = getMultiAttributeFilteredUsersWithMaxLimit(node, offset, sortBy, sortOrder, domainName,
+                    limit);
         } else {
             int maxLimit = getMaxLimit(domainName);
             paginatedUserResult = getMultiAttributeFilteredUsersWithMaxLimit(node, offset, sortBy, sortOrder,
-                    domainName, maxLimit, false);
+                    domainName, maxLimit);
         }
         filteredUserDetails = getFilteredUserDetails(new LinkedHashSet<>(paginatedUserResult.getFilteredUsers()),
                 requiredAttributes);
@@ -2554,13 +2553,12 @@ public class SCIMUserManager implements UserManager {
 
     private PaginatedUserResponse getMultiAttributeFilteredUsersWithMaxLimit(Node node, int offset,
                                                                                      String sortBy, String sortOrder,
-                                                                                     String domainName, int maxLimit,
-                                                                                     boolean paginationRequested)
+                                                                                     String domainName, int maxLimit)
             throws CharonException, BadRequestException {
 
         if (StringUtils.isNotEmpty(domainName)) {
             PaginatedUserResponse paginatedUserResult = getFilteredUsersFromMultiAttributeFiltering(node, offset,
-                    maxLimit, sortBy, sortOrder, domainName, false);
+                    maxLimit, sortBy, sortOrder, domainName);
             if (paginatedUserResult.getTotalResults() < 1) {
                 if (log.isDebugEnabled()) {
                     log.debug("Total results not provided from the user store, calculating total results" +
@@ -2577,7 +2575,7 @@ public class SCIMUserManager implements UserManager {
             while (tempCarbonUM != null && checkIterateOverDomainRequired(maxLimit, combinedPaginatedUserResult)) {
                 domainName = tempCarbonUM.getRealmConfiguration().getUserStoreProperty("DomainName");
                 PaginatedUserResponse paginatedUserResult = getFilteredUsersFromMultiAttributeFiltering(node, offset,
-                        maxLimit, sortBy, sortOrder, domainName, paginationRequested);
+                        maxLimit, sortBy, sortOrder, domainName);
                 // Accumulate the filtered users.
                 combinedPaginatedUserResult.getFilteredUsers().addAll(paginatedUserResult.getFilteredUsers());
 
@@ -2844,8 +2842,7 @@ public class SCIMUserManager implements UserManager {
      */
     private PaginatedUserResponse getFilteredUsersFromMultiAttributeFiltering(Node node, int offset, int limit,
                                                                               String sortBy, String sortOrder,
-                                                                              String domainName,
-                                                                              Boolean paginationRequested)
+                                                                              String domainName)
             throws CharonException, BadRequestException {
 
         Set<org.wso2.carbon.user.core.common.User> coreUsers;
@@ -2868,9 +2865,6 @@ public class SCIMUserManager implements UserManager {
                 coreUsers = new LinkedHashSet<>();
             }
             Condition condition = getCondition(node, attributes);
-            if (paginationRequested) {
-                checkForPaginationSupport(condition);
-            }
             PaginatedUserResponse paginatedUserResult = carbonUM.getPaginatedUserListWithID(condition, domainName,
                     UserCoreConstants.DEFAULT_PROFILE, limit, offset, sortBy, sortOrder);
 
@@ -2881,95 +2875,6 @@ public class SCIMUserManager implements UserManager {
         } catch (UserStoreException e) {
             throw resolveError(e, "Error in filtering users by multi attributes in domain: " + domainName);
         }
-    }
-
-    /**
-     * Extract filter expressions form the condition as a list.
-     *
-     * @param condition            condition.
-     * @param expressionConditions list of expression conditions.
-     */
-    private void getExpressionConditions(Condition condition, List<ExpressionCondition> expressionConditions) {
-
-        if (condition instanceof ExpressionCondition) {
-            ExpressionCondition expressionCondition = (ExpressionCondition) condition;
-            if (isConditionExist(expressionCondition)) {
-                expressionConditions.add(expressionCondition);
-            }
-        } else if (condition instanceof OperationalCondition) {
-            Condition leftCondition = ((OperationalCondition) condition).getLeftCondition();
-            getExpressionConditions(leftCondition, expressionConditions);
-            Condition rightCondition = ((OperationalCondition) condition).getRightCondition();
-            getExpressionConditions(rightCondition, expressionConditions);
-        }
-    }
-
-    private boolean isConditionExist(ExpressionCondition expressionCondition) {
-
-        if (StringUtils.isNotEmpty(expressionCondition.getAttributeName()) ||
-                StringUtils.isNotEmpty(expressionCondition.getAttributeValue()) ||
-                StringUtils.isNotEmpty(expressionCondition.getOperation())) {
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Check whether the pagination support is enabled for filter requests that have both identity and default claims.
-     *
-     * @param condition Condition object.
-     * @return true if contains identity claims, false otherwise.
-     */
-    private void checkForPaginationSupport(Condition condition) throws UserStoreException, BadRequestException {
-
-        List<ExpressionCondition> expressionConditions = new ArrayList<>();
-        getExpressionConditions(condition, expressionConditions);
-        Boolean hasBothIdentityClaimAndDefaultClaims =
-                hasBothIdentityClaimAndDefaultClaims(expressionConditions);
-        Boolean paginationEnabled = Boolean.parseBoolean(
-                IdentityUtil.getProperty(SCIMCommonConstants.SCIM2_COMPLEX_MULTI_ATTRIBUTE_FILTERING_ENABLED));
-        if (hasBothIdentityClaimAndDefaultClaims && !paginationEnabled) {
-            String errorMessage =
-                    "Pagination support is not enabled for multi attribute filtering with both identity claims and default claims";
-            throw new BadRequestException(errorMessage);
-        }
-    }
-
-    /**
-     * Check whether the filter has both identity and default claims.
-     *
-     * @param expressionConditions List of expression conditions.
-     */
-    private Boolean hasBothIdentityClaimAndDefaultClaims(List<ExpressionCondition> expressionConditions)
-            throws org.wso2.carbon.user.core.UserStoreException {
-
-        int identityClaimsCount = 0;
-        try {
-            List<LocalClaim> claimMapping1 = claimMetadataManagementService.getLocalClaims(tenantDomain);
-            for (ExpressionCondition expressionCondition : expressionConditions) {
-                List<LocalClaim> mappedClaim =
-                        claimMapping1.stream()
-                                .filter(mapping -> Objects.equals(
-                                        mapping.getMappedAttributes().get(0).getAttributeName(),
-                                        expressionCondition.getAttributeName())).collect(Collectors.toList());
-                //Obtaining relevant URI for the mapped attribute.
-                if (mappedClaim.size() == 1) {
-                    String tempClaimURI = mappedClaim.get(0).getClaimURI();
-                    //Check if the claimURI are of type 'identity claims'.
-                    if (tempClaimURI.contains(IDENTITY_CLAIM_URI)) {
-                        identityClaimsCount += 1;
-                    }
-                }
-            }
-        } catch (ClaimMetadataException e) {
-            throw new org.wso2.carbon.user.core.UserStoreException(
-                    "Error occurred while checking the existence of identity claim filters from the expression nodes.",
-                    e);
-        }
-        if (identityClaimsCount > 0 && expressionConditions.size() != identityClaimsCount) {
-            return true;
-        }
-        return false;
     }
 
     /**
@@ -7936,9 +7841,8 @@ public class SCIMUserManager implements UserManager {
         int initialOffset = 1;
 
         // Checking the number of matches till the original offset.
-        boolean paginationRequest = false;
         int skippedUserCount = getFilteredUsersFromMultiAttributeFiltering(node, initialOffset, offset, sortBy,
-                sortOrder, domainName, paginationRequest).getFilteredUsers().size();
+                sortOrder, domainName).getFilteredUsers().size();
 
         // Calculate the new offset and return
         return offset - skippedUserCount;
