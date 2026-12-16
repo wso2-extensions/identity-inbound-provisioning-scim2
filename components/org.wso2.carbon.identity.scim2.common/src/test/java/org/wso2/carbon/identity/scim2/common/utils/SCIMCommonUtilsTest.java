@@ -616,6 +616,27 @@ public class SCIMCommonUtilsTest {
         assertTrue(blocked.containsAll(extendedClaims));
     }
 
+    @Test(description = "Input set contains blocked claims — should return only those claims, sorted, matching " +
+            "case-insensitively.")
+    public void testGetBlockedClaimsForMeEndpoint() {
+
+        identityUtil.when(() -> IdentityUtil.getPropertyAsList(
+                SCIMCommonConstants.ME_ENDPOINT_NOT_UPDATABLE_CLAIMS))
+                .thenReturn(Collections.singletonList("http://wso2.org/claims/identity/accountLocked"));
+        identityUtil.when(() -> IdentityUtil.getPropertyAsList(
+                SCIMCommonConstants.ME_ENDPOINT_EXTENDED_NOT_UPDATABLE_CLAIMS))
+                .thenReturn(Collections.singletonList("http://wso2.org/claims/identity/emailVerified"));
+
+        Set<String> claims = new HashSet<>(Arrays.asList(
+                "http://wso2.org/claims/identity/emailverified",
+                "http://wso2.org/claims/identity/accountLocked",
+                "http://wso2.org/claims/emailaddress"));
+        List<String> blockedClaims = SCIMCommonUtils.getBlockedClaimsForMeEndpoint(claims);
+
+        assertEquals(blockedClaims, Arrays.asList("http://wso2.org/claims/identity/accountLocked",
+                "http://wso2.org/claims/identity/emailverified"));
+    }
+
     @Test(description = "No blocked claims configured — validation should pass for any input set.")
     public void testValidateBlockedClaimsForMeEndpoint_NoBlockedClaims() throws BadRequestException {
 
@@ -861,6 +882,28 @@ public class SCIMCommonUtilsTest {
         SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(Collections.emptySet(), CONSOLE_PROFILE,
                 "carbon.super");
         scimComponentHolder.verify(SCIMCommonComponentHolder::getClaimManagementService, never());
+    }
+
+    @Test(description = "Input set contains claims read-only for the attribute profile — should return only those " +
+            "claims, sorted.")
+    public void testGetReadOnlyClaimsForAttributeProfile() throws Exception {
+
+        mockLocalClaims(Arrays.asList(
+                getLocalClaim("http://wso2.org/claims/mobile", CONSOLE_PROFILE, true),
+                getLocalClaim("http://wso2.org/claims/emailaddress", CONSOLE_PROFILE, false),
+                getLocalClaim("http://wso2.org/claims/department", Collections.singletonMap(
+                        ClaimConstants.READ_ONLY_PROPERTY, "true")),
+                getLocalClaim("http://wso2.org/claims/country", CONSOLE_PROFILE, true)));
+
+        Set<String> claims = new HashSet<>(Arrays.asList(
+                "http://wso2.org/claims/mobile",
+                "http://wso2.org/claims/emailaddress",
+                "http://wso2.org/claims/department"));
+        List<String> readOnlyClaims = SCIMCommonUtils.getReadOnlyClaimsForAttributeProfile(claims, CONSOLE_PROFILE,
+                "carbon.super");
+
+        assertEquals(readOnlyClaims, Arrays.asList("http://wso2.org/claims/department",
+                "http://wso2.org/claims/mobile"));
     }
 
     private void mockLocalClaims(List<LocalClaim> localClaims) throws ClaimMetadataException {

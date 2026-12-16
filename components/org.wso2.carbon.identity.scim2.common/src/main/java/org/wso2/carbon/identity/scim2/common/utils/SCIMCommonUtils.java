@@ -124,6 +124,11 @@ public class SCIMCommonUtils {
      */
     private static ThreadLocal<Boolean> threadLocalIsSCIMAgentFlow = new ThreadLocal<>();
 
+    /**
+     * ThreadLocal to indicate if the request is a PATCH request to the /scim2/Me endpoint.
+     */
+    private static ThreadLocal<Boolean> threadLocalIsMeEndpointPatchRequest = new ThreadLocal<>();
+
     public static String getSCIMUserURL(String id) {
         // If getThreadLocalIsSCIMAgentFlow() is true, then we need to use the Agent URL for the user.
         if (Boolean.TRUE.equals(getThreadLocalIsSCIMAgentFlow())) {
@@ -453,6 +458,21 @@ public class SCIMCommonUtils {
     public static void setThreadLocalIsSCIMAgentFlow(Boolean value) {
 
         threadLocalIsSCIMAgentFlow.set(value);
+    }
+
+    public static void unsetThreadLocalIsMeEndpointPatchRequest() {
+
+        threadLocalIsMeEndpointPatchRequest.remove();
+    }
+
+    public static Boolean getThreadLocalIsMeEndpointPatchRequest() {
+
+        return threadLocalIsMeEndpointPatchRequest.get();
+    }
+
+    public static void setThreadLocalIsMeEndpointPatchRequest(Boolean value) {
+
+        threadLocalIsMeEndpointPatchRequest.set(value);
     }
 
     public static String getGlobalConsumerId() {
@@ -1485,6 +1505,31 @@ public class SCIMCommonUtils {
     }
 
     /**
+     * Get the local claim URIs from the provided set that are blocked from being updated via the /scim2/Me endpoint.
+     *
+     * @param localClaimUris Set of local claim URIs to check.
+     * @return Sorted list of the local claim URIs that are blocked for the /scim2/Me endpoint.
+     */
+    public static List<String> getBlockedClaimsForMeEndpoint(Set<String> localClaimUris) {
+
+        if (localClaimUris == null || localClaimUris.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        LinkedHashSet<String> blockedClaims = getBlockedLocalClaimsForMeEndpoint();
+        if (blockedClaims.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> blockedClaimsLower = blockedClaims.stream()
+                .map(String::toLowerCase)
+                .collect(Collectors.toSet());
+        return localClaimUris.stream()
+                .filter(uri -> blockedClaimsLower.contains(uri.toLowerCase()))
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    /**
      * Validates that none of the provided local claim URIs are restricted from being updated via
      * the /scim2/Me endpoint. The blocked claim lists are sourced from identity.xml via
      * {@link #getBlockedLocalClaimsForMeEndpoint()}.
@@ -1494,21 +1539,7 @@ public class SCIMCommonUtils {
      */
     public static void validateBlockedClaimsForMeEndpoint(Set<String> localClaimUris) throws BadRequestException {
 
-        if (localClaimUris == null || localClaimUris.isEmpty()) {
-            return;
-        }
-
-        LinkedHashSet<String> blockedClaims = getBlockedLocalClaimsForMeEndpoint();
-        if (blockedClaims.isEmpty()) {
-            return;
-        }
-        Set<String> blockedClaimsLower = blockedClaims.stream()
-                .map(String::toLowerCase)
-                .collect(Collectors.toSet());
-        List<String> restrictedClaimsFound = localClaimUris.stream()
-                .filter(uri -> blockedClaimsLower.contains(uri.toLowerCase()))
-                .sorted()
-                .collect(Collectors.toList());
+        List<String> restrictedClaimsFound = getBlockedClaimsForMeEndpoint(localClaimUris);
         if (!restrictedClaimsFound.isEmpty()) {
             throw new BadRequestException(
                     "The following claims are not allowed to be updated via the scim2/Me endpoint: "
@@ -1530,8 +1561,30 @@ public class SCIMCommonUtils {
                                                                  String tenantDomain)
             throws BadRequestException, CharonException {
 
+        List<String> readOnlyClaimsFound = getReadOnlyClaimsForAttributeProfile(localClaimUris, profileName,
+                tenantDomain);
+        if (!readOnlyClaimsFound.isEmpty()) {
+            throw new BadRequestException(
+                    "The following claims are read-only and cannot be updated: "
+                            + String.join(", ", readOnlyClaimsFound),
+                    ResponseCodeConstants.MUTABILITY);
+        }
+    }
+
+    /**
+     * Get the local claim URIs from the provided set that are marked as read-only for the given attribute profile.
+     *
+     * @param localClaimUris Set of local claim URIs to check.
+     * @param profileName    Attribute profile name (e.g., "console", "endUser").
+     * @param tenantDomain   Tenant domain.
+     * @return Sorted list of the local claim URIs that are read-only for the attribute profile.
+     * @throws CharonException If an error occurs while retrieving the local claims.
+     */
+    public static List<String> getReadOnlyClaimsForAttributeProfile(Set<String> localClaimUris, String profileName,
+                                                                    String tenantDomain) throws CharonException {
+
         if (localClaimUris == null || localClaimUris.isEmpty()) {
-            return;
+            return Collections.emptyList();
         }
 
         List<LocalClaim> tenantLocalClaims;
@@ -1542,18 +1595,12 @@ public class SCIMCommonUtils {
         }
         String readOnlyProfilePropertyKey = ClaimConstants.PROFILES_CLAIM_PROPERTY_PREFIX + profileName +
                 ClaimConstants.CLAIM_PROFILE_PROPERTY_DELIMITER + ClaimConstants.READ_ONLY_PROPERTY;
-        List<String> readOnlyClaimsFound = tenantLocalClaims.stream()
+        return tenantLocalClaims.stream()
                 .filter(localClaim -> localClaimUris.contains(localClaim.getClaimURI()))
                 .filter(localClaim -> isReadOnlyForAttributeProfile(localClaim, readOnlyProfilePropertyKey))
                 .map(LocalClaim::getClaimURI)
                 .sorted()
                 .collect(Collectors.toList());
-        if (!readOnlyClaimsFound.isEmpty()) {
-            throw new BadRequestException(
-                    "The following claims are read-only and cannot be updated: "
-                            + String.join(", ", readOnlyClaimsFound),
-                    ResponseCodeConstants.MUTABILITY);
-        }
     }
 
     /**

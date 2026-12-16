@@ -6043,12 +6043,18 @@ public class SCIMUserManager implements UserManager {
         // Combine the claims to be added and modified.
         userClaimsToBeModified.putAll(userClaimsToBeAdded);
 
-        // Validate that none of the claims being added or modified are restricted for the initiating persona.
+        // Remove the restricted claims from PUT requests. Otherwise, validate that none of them are being updated.
         Flow currentFlow = IdentityContext.getThreadLocalIdentityContext().getCurrentFlow();
         if (currentFlow != null) {
             Set<String> claimsBeingUpdated = new HashSet<>(userClaimsToBeModified.keySet());
             claimsBeingUpdated.addAll(userClaimsToBeDeleted.keySet());
-            validateClaimsBeingUpdated(currentFlow.getInitiatingPersona(), claimsBeingUpdated);
+            if (!Boolean.TRUE.equals(SCIMCommonUtils.getThreadLocalIsMeEndpointPatchRequest()) &&
+                    isReadOnlyAttributesEnforced()) {
+                removeRestrictedClaimsFromUpdate(user, currentFlow.getInitiatingPersona(), claimsBeingUpdated,
+                        userClaimsToBeAdded, userClaimsToBeModified, userClaimsToBeDeleted);
+            } else {
+                validateClaimsBeingUpdated(currentFlow.getInitiatingPersona(), claimsBeingUpdated);
+            }
         } else if (log.isDebugEnabled()) {
             log.debug("No flow found in the identity context. Skipping the claim update restrictions for user: " +
                     user.getId());
@@ -8296,15 +8302,72 @@ public class SCIMUserManager implements UserManager {
 
         if (Flow.InitiatingPersona.USER.equals(initiatingPersona)) {
             SCIMCommonUtils.validateBlockedClaimsForMeEndpoint(claimsBeingUpdated);
-            if (isReadOnlyAttributesEnforced()) {
-                SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(claimsBeingUpdated,
-                        ClaimConstants.DefaultAllowedClaimProfile.END_USER.getProfileName(), tenantDomain);
-            }
-        } else if ((Flow.InitiatingPersona.ADMIN.equals(initiatingPersona) ||
-                Flow.InitiatingPersona.APPLICATION.equals(initiatingPersona)) && isReadOnlyAttributesEnforced()) {
-            SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(claimsBeingUpdated,
-                    ClaimConstants.DefaultAllowedClaimProfile.CONSOLE.getProfileName(), tenantDomain);
         }
+        String attributeProfileName = getAttributeProfileName(initiatingPersona);
+        if (attributeProfileName != null && isReadOnlyAttributesEnforced()) {
+            SCIMCommonUtils.validateReadOnlyClaimsForAttributeProfile(claimsBeingUpdated, attributeProfileName,
+                    tenantDomain);
+        }
+    }
+
+    /**
+     * Removes the claims that are restricted for the initiating persona from the claims to be updated, so that their
+     * existing values are kept. The restricted claims are the read-only claims, and the claims blocked for the
+     * /scim2/Me endpoint.
+     *
+     * @param user                   {@link User} object.
+     * @param initiatingPersona      Initiating persona of the current flow.
+     * @param claimsBeingUpdated     Set of local claim URIs that are about to be updated.
+     * @param userClaimsToBeAdded    User claims to be added.
+     * @param userClaimsToBeModified User claims to be added or modified.
+     * @param userClaimsToBeDeleted  User claims to be deleted.
+     * @throws CharonException If an error occurs while retrieving the local claims.
+     */
+    private void removeRestrictedClaimsFromUpdate(User user, Flow.InitiatingPersona initiatingPersona,
+                                                  Set<String> claimsBeingUpdated,
+                                                  Map<String, String> userClaimsToBeAdded,
+                                                  Map<String, String> userClaimsToBeModified,
+                                                  Map<String, String> userClaimsToBeDeleted) throws CharonException {
+
+        String attributeProfileName = getAttributeProfileName(initiatingPersona);
+        if (attributeProfileName == null) {
+            return;
+        }
+
+        Set<String> restrictedClaims = new TreeSet<>(SCIMCommonUtils.getReadOnlyClaimsForAttributeProfile(
+                claimsBeingUpdated, attributeProfileName, tenantDomain));
+        if (Flow.InitiatingPersona.USER.equals(initiatingPersona)) {
+            restrictedClaims.addAll(SCIMCommonUtils.getBlockedClaimsForMeEndpoint(claimsBeingUpdated));
+        }
+        if (restrictedClaims.isEmpty()) {
+            return;
+        }
+
+        if (log.isDebugEnabled()) {
+            log.debug(String.format("Ignoring the updates to the restricted claims %s of user '%s'.",
+                    restrictedClaims, user.getId()));
+        }
+        userClaimsToBeAdded.keySet().removeAll(restrictedClaims);
+        userClaimsToBeModified.keySet().removeAll(restrictedClaims);
+        userClaimsToBeDeleted.keySet().removeAll(restrictedClaims);
+    }
+
+    /**
+     * Get the attribute profile whose read-only configurations apply to the initiating persona.
+     *
+     * @param initiatingPersona Initiating persona of the current flow.
+     * @return Attribute profile name, or null if no attribute profile applies to the initiating persona.
+     */
+    private String getAttributeProfileName(Flow.InitiatingPersona initiatingPersona) {
+
+        if (Flow.InitiatingPersona.USER.equals(initiatingPersona)) {
+            return ClaimConstants.DefaultAllowedClaimProfile.END_USER.getProfileName();
+        }
+        if (Flow.InitiatingPersona.ADMIN.equals(initiatingPersona) ||
+                Flow.InitiatingPersona.APPLICATION.equals(initiatingPersona)) {
+            return ClaimConstants.DefaultAllowedClaimProfile.CONSOLE.getProfileName();
+        }
+        return null;
     }
 
     /**

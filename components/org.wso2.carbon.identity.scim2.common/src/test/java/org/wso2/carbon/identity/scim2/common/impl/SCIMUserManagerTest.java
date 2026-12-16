@@ -2270,6 +2270,82 @@ public class SCIMUserManagerTest {
                 anySet(), anyString(), anyString()), never());
     }
 
+    @DataProvider(name = "restrictedClaimsRemovalData")
+    public Object[][] restrictedClaimsRemovalData() {
+
+        String endUserProfile = ClaimConstants.DefaultAllowedClaimProfile.END_USER.getProfileName();
+        String consoleProfile = ClaimConstants.DefaultAllowedClaimProfile.CONSOLE.getProfileName();
+        return new Object[][]{
+                // Initiating persona, checked profile, is Me endpoint block list checked.
+                {Flow.InitiatingPersona.USER, endUserProfile, true},
+                {Flow.InitiatingPersona.ADMIN, consoleProfile, false},
+                {Flow.InitiatingPersona.APPLICATION, consoleProfile, false},
+                {Flow.InitiatingPersona.SYSTEM, null, false}
+        };
+    }
+
+    @Test(dataProvider = "restrictedClaimsRemovalData")
+    public void testRemoveRestrictedClaimsFromUpdate(Flow.InitiatingPersona initiatingPersona,
+                                                     String checkedProfile, boolean isMeEndpointBlockListChecked)
+            throws Exception {
+
+        scimCommonUtils.when(() -> SCIMCommonUtils.getReadOnlyClaimsForAttributeProfile(anySet(), anyString(),
+                anyString())).thenReturn(Arrays.asList("http://wso2.org/claims/department",
+                "http://wso2.org/claims/identity/preferredMFAOption"));
+        scimCommonUtils.when(() -> SCIMCommonUtils.getBlockedClaimsForMeEndpoint(anySet()))
+                .thenReturn(Collections.singletonList("http://wso2.org/claims/identity/emailVerified"));
+        Map<String, String> userClaimsToBeAdded = new HashMap<>();
+        userClaimsToBeAdded.put("http://wso2.org/claims/department", "Engineering");
+        Map<String, String> userClaimsToBeModified = new HashMap<>(userClaimsToBeAdded);
+        userClaimsToBeModified.put("http://wso2.org/claims/mobile", "0771234567");
+        Map<String, String> userClaimsToBeDeleted = new HashMap<>();
+        userClaimsToBeDeleted.put("http://wso2.org/claims/identity/preferredMFAOption", "totp");
+        userClaimsToBeDeleted.put("http://wso2.org/claims/identity/emailVerified", "true");
+        userClaimsToBeDeleted.put("http://wso2.org/claims/country", "Sri Lanka");
+
+        invokeRemoveRestrictedClaimsFromUpdate(initiatingPersona, userClaimsToBeAdded, userClaimsToBeModified,
+                userClaimsToBeDeleted);
+
+        scimCommonUtils.verify(() -> SCIMCommonUtils.getBlockedClaimsForMeEndpoint(anySet()),
+                times(isMeEndpointBlockListChecked ? 1 : 0));
+        if (checkedProfile != null) {
+            scimCommonUtils.verify(() -> SCIMCommonUtils.getReadOnlyClaimsForAttributeProfile(anySet(),
+                    eq(checkedProfile), eq(MultitenantConstants.SUPER_TENANT_DOMAIN_NAME)), times(1));
+            assertTrue(userClaimsToBeAdded.isEmpty());
+            assertEquals(userClaimsToBeModified.keySet(),
+                    Collections.singleton("http://wso2.org/claims/mobile"));
+            assertEquals(userClaimsToBeDeleted.containsKey("http://wso2.org/claims/identity/emailVerified"),
+                    !isMeEndpointBlockListChecked);
+            assertFalse(userClaimsToBeDeleted.containsKey("http://wso2.org/claims/identity/preferredMFAOption"));
+            assertTrue(userClaimsToBeDeleted.containsKey("http://wso2.org/claims/country"));
+        } else {
+            scimCommonUtils.verify(() -> SCIMCommonUtils.getReadOnlyClaimsForAttributeProfile(anySet(),
+                    anyString(), anyString()), never());
+            assertEquals(userClaimsToBeAdded.size(), 1);
+            assertEquals(userClaimsToBeModified.size(), 2);
+            assertEquals(userClaimsToBeDeleted.size(), 3);
+        }
+    }
+
+    private void invokeRemoveRestrictedClaimsFromUpdate(Flow.InitiatingPersona initiatingPersona,
+                                                        Map<String, String> userClaimsToBeAdded,
+                                                        Map<String, String> userClaimsToBeModified,
+                                                        Map<String, String> userClaimsToBeDeleted) throws Exception {
+
+        SCIMUserManager scimUserManager = new SCIMUserManager(mockedUserStoreManager,
+                mockClaimMetadataManagementService, MultitenantConstants.SUPER_TENANT_DOMAIN_NAME);
+        Method removeRestrictedClaimsFromUpdate = SCIMUserManager.class.getDeclaredMethod(
+                "removeRestrictedClaimsFromUpdate", User.class, Flow.InitiatingPersona.class, Set.class, Map.class,
+                Map.class, Map.class);
+        removeRestrictedClaimsFromUpdate.setAccessible(true);
+        User user = new User();
+        user.setId(UUID.randomUUID().toString());
+        Set<String> claimsBeingUpdated = new HashSet<>(userClaimsToBeModified.keySet());
+        claimsBeingUpdated.addAll(userClaimsToBeDeleted.keySet());
+        removeRestrictedClaimsFromUpdate.invoke(scimUserManager, user, initiatingPersona, claimsBeingUpdated,
+                userClaimsToBeAdded, userClaimsToBeModified, userClaimsToBeDeleted);
+    }
+
     private void mockEnforceReadOnlyAttributesSetting(String settingValue) throws Exception {
 
         CompatibilitySettingsService compatibilitySettingsService = mock(CompatibilitySettingsService.class);
