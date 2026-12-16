@@ -21,6 +21,7 @@ package org.wso2.carbon.identity.scim2.common.internal.component;
 import org.wso2.carbon.identity.action.execution.api.service.ActionExecutorService;
 import org.wso2.carbon.identity.claim.metadata.mgt.ClaimMetadataManagementService;
 import org.wso2.carbon.identity.compatibility.settings.core.CompatibilitySettingsManager;
+import org.wso2.carbon.identity.compatibility.settings.core.service.CompatibilitySettingsService;
 import org.wso2.carbon.identity.configuration.mgt.core.ConfigurationManager;
 import org.wso2.carbon.identity.event.services.IdentityEventService;
 import org.wso2.carbon.identity.governance.IdentityGovernanceService;
@@ -55,6 +56,7 @@ public class SCIMCommonComponentHolder {
     private static IdentityGovernanceService identityGovernanceService;
     private static final List<SCIMUserStoreErrorResolver> scimUserStoreErrorResolvers = new ArrayList<>();
     private static CompatibilitySettingsManager compatibilitySettingsManager;
+    private static CompatibilitySettingsService compatibilitySettingsService;
 
     /**
      * Get realm service.
@@ -323,5 +325,25 @@ public class SCIMCommonComponentHolder {
     public static void setCompatibilitySettingsManager(CompatibilitySettingsManager compatibilitySettingsManager) {
 
         SCIMCommonComponentHolder.compatibilitySettingsManager = compatibilitySettingsManager;
+    }
+
+    /**
+     * Get the CompatibilitySettingsService.
+     *
+     * @return CompatibilitySettingsService instance.
+     */
+    public static CompatibilitySettingsService getCompatibilitySettingsService() {
+
+        return compatibilitySettingsService;
+    }
+
+    /**
+     * Set the CompatibilitySettingsService.
+     *
+     * @param compatibilitySettingsService CompatibilitySettingsService instance.
+     */
+    public static void setCompatibilitySettingsService(CompatibilitySettingsService compatibilitySettingsService) {
+
+        SCIMCommonComponentHolder.compatibilitySettingsService = compatibilitySettingsService;
     }
 }

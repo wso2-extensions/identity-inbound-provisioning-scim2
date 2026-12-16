@@ -31,6 +31,7 @@ import org.osgi.service.component.annotations.ReferencePolicy;
 import org.wso2.carbon.identity.action.execution.api.service.ActionExecutorService;
 import org.wso2.carbon.identity.claim.metadata.mgt.ClaimMetadataManagementService;
 import org.wso2.carbon.identity.compatibility.settings.core.CompatibilitySettingsManager;
+import org.wso2.carbon.identity.compatibility.settings.core.service.CompatibilitySettingsService;
 import org.wso2.carbon.identity.configuration.mgt.core.ConfigurationManager;
 import org.wso2.carbon.identity.core.util.IdentityCoreInitializedEvent;
 import org.wso2.carbon.identity.core.util.IdentityUtil;
@@ -521,6 +522,25 @@ public class SCIMCommonComponent {
 
         logger.debug("Unset compatibility settings service.");
         SCIMCommonComponentHolder.setCompatibilitySettingsManager(null);
+    }
+
+    @Reference(
+            name = "compatibility.settings.service",
+            service = CompatibilitySettingsService.class,
+            cardinality = ReferenceCardinality.MANDATORY,
+            policy = ReferencePolicy.DYNAMIC,
+            unbind = "unsetCompatibilitySettingsService"
+    )
+    protected void setCompatibilitySettingsService(CompatibilitySettingsService compatibilitySettingsService) {
+
+        logger.debug("CompatibilitySettingsService set in SCIMCommonComponent bundle.");
+        SCIMCommonComponentHolder.setCompatibilitySettingsService(compatibilitySettingsService);
+    }
+
+    protected void unsetCompatibilitySettingsService(CompatibilitySettingsService compatibilitySettingsService) {
+
+        logger.debug("CompatibilitySettingsService unset in SCIMCommonComponent bundle.");
+        SCIMCommonComponentHolder.setCompatibilitySettingsService(null);
     }
 
     @Deactivate

@@ -30,6 +30,7 @@ import org.wso2.carbon.identity.claim.metadata.mgt.ClaimMetadataManagementServic
 import org.wso2.carbon.identity.claim.metadata.mgt.exception.ClaimMetadataException;
 import org.wso2.carbon.identity.claim.metadata.mgt.model.ExternalClaim;
 import org.wso2.carbon.identity.claim.metadata.mgt.model.LocalClaim;
+import org.wso2.carbon.identity.claim.metadata.mgt.util.ClaimConstants;
 import org.wso2.carbon.identity.configuration.mgt.core.exception.ConfigurationManagementException;
 import org.wso2.carbon.identity.configuration.mgt.core.model.Attribute;
 import org.wso2.carbon.identity.configuration.mgt.core.model.Resource;
@@ -122,6 +123,11 @@ public class SCIMCommonUtils {
      * ThreadLocal to indicate if the agent flow is managed through SCIM.
      */
     private static ThreadLocal<Boolean> threadLocalIsSCIMAgentFlow = new ThreadLocal<>();
+
+    /**
+     * ThreadLocal to indicate if the request is a PATCH request to the /scim2/Me endpoint.
+     */
+    private static ThreadLocal<Boolean> threadLocalIsMeEndpointPatchRequest = new ThreadLocal<>();
 
     public static String getSCIMUserURL(String id) {
         // If getThreadLocalIsSCIMAgentFlow() is true, then we need to use the Agent URL for the user.
@@ -452,6 +458,21 @@ public class SCIMCommonUtils {
     public static void setThreadLocalIsSCIMAgentFlow(Boolean value) {
 
         threadLocalIsSCIMAgentFlow.set(value);
+    }
+
+    public static void unsetThreadLocalIsMeEndpointPatchRequest() {
+
+        threadLocalIsMeEndpointPatchRequest.remove();
+    }
+
+    public static Boolean getThreadLocalIsMeEndpointPatchRequest() {
+
+        return threadLocalIsMeEndpointPatchRequest.get();
+    }
+
+    public static void setThreadLocalIsMeEndpointPatchRequest(Boolean value) {
+
+        threadLocalIsMeEndpointPatchRequest.set(value);
     }
 
     public static String getGlobalConsumerId() {
@@ -1484,6 +1505,31 @@ public class SCIMCommonUtils {
     }
 
     /**
+     * Get the local claim URIs from the provided set that are blocked from being updated via the /scim2/Me endpoint.
+     *
+     * @param localClaimUris Set of local claim URIs to check.
+     * @return Sorted list of the local claim URIs that are blocked for the /scim2/Me endpoint.
+     */
+    public static List<String> getBlockedClaimsForMeEndpoint(Set<String> localClaimUris) {
+
+        if (localClaimUris == null || localClaimUris.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        LinkedHashSet<String> blockedClaims = getBlockedLocalClaimsForMeEndpoint();
+        if (blockedClaims.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> blockedClaimsLower = blockedClaims.stream()
+                .map(String::toLowerCase)
+                .collect(Collectors.toSet());
+        return localClaimUris.stream()
+                .filter(uri -> blockedClaimsLower.contains(uri.toLowerCase()))
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    /**
      * Validates that none of the provided local claim URIs are restricted from being updated via
      * the /scim2/Me endpoint. The blocked claim lists are sourced from identity.xml via
      * {@link #getBlockedLocalClaimsForMeEndpoint()}.
@@ -1493,26 +1539,84 @@ public class SCIMCommonUtils {
      */
     public static void validateBlockedClaimsForMeEndpoint(Set<String> localClaimUris) throws BadRequestException {
 
-        if (localClaimUris == null || localClaimUris.isEmpty()) {
-            return;
-        }
-
-        LinkedHashSet<String> blockedClaims = getBlockedLocalClaimsForMeEndpoint();
-        if (blockedClaims.isEmpty()) {
-            return;
-        }
-        Set<String> blockedClaimsLower = blockedClaims.stream()
-                .map(String::toLowerCase)
-                .collect(Collectors.toSet());
-        List<String> restrictedClaimsFound = localClaimUris.stream()
-                .filter(uri -> blockedClaimsLower.contains(uri.toLowerCase()))
-                .sorted()
-                .collect(Collectors.toList());
+        List<String> restrictedClaimsFound = getBlockedClaimsForMeEndpoint(localClaimUris);
         if (!restrictedClaimsFound.isEmpty()) {
             throw new BadRequestException(
                     "The following claims are not allowed to be updated via the scim2/Me endpoint: "
                             + String.join(", ", restrictedClaimsFound),
                     ResponseCodeConstants.MUTABILITY);
         }
+    }
+
+    /**
+     * Validates that none of the provided local claim URIs are marked as read-only for the given attribute profile.
+     *
+     * @param localClaimUris Set of local claim URIs that are about to be updated.
+     * @param profileName    Attribute profile name (e.g., "console", "endUser").
+     * @param tenantDomain   Tenant domain.
+     * @throws BadRequestException If one or more of the provided claims are read-only for the attribute profile.
+     * @throws CharonException     If an error occurs while retrieving the local claims.
+     */
+    public static void validateReadOnlyClaimsForAttributeProfile(Set<String> localClaimUris, String profileName,
+                                                                 String tenantDomain)
+            throws BadRequestException, CharonException {
+
+        List<String> readOnlyClaimsFound = getReadOnlyClaimsForAttributeProfile(localClaimUris, profileName,
+                tenantDomain);
+        if (!readOnlyClaimsFound.isEmpty()) {
+            throw new BadRequestException(
+                    "The following claims are read-only and cannot be updated: "
+                            + String.join(", ", readOnlyClaimsFound),
+                    ResponseCodeConstants.MUTABILITY);
+        }
+    }
+
+    /**
+     * Get the local claim URIs from the provided set that are marked as read-only for the given attribute profile.
+     *
+     * @param localClaimUris Set of local claim URIs to check.
+     * @param profileName    Attribute profile name (e.g., "console", "endUser").
+     * @param tenantDomain   Tenant domain.
+     * @return Sorted list of the local claim URIs that are read-only for the attribute profile.
+     * @throws CharonException If an error occurs while retrieving the local claims.
+     */
+    public static List<String> getReadOnlyClaimsForAttributeProfile(Set<String> localClaimUris, String profileName,
+                                                                    String tenantDomain) throws CharonException {
+
+        if (localClaimUris == null || localClaimUris.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<LocalClaim> tenantLocalClaims;
+        try {
+            tenantLocalClaims = SCIMCommonComponentHolder.getClaimManagementService().getLocalClaims(tenantDomain);
+        } catch (ClaimMetadataException e) {
+            throw new CharonException("Error while retrieving local claims of tenant: " + tenantDomain, e);
+        }
+        String readOnlyProfilePropertyKey = ClaimConstants.PROFILES_CLAIM_PROPERTY_PREFIX + profileName +
+                ClaimConstants.CLAIM_PROFILE_PROPERTY_DELIMITER + ClaimConstants.READ_ONLY_PROPERTY;
+        return tenantLocalClaims.stream()
+                .filter(localClaim -> localClaimUris.contains(localClaim.getClaimURI()))
+                .filter(localClaim -> isReadOnlyForAttributeProfile(localClaim, readOnlyProfilePropertyKey))
+                .map(LocalClaim::getClaimURI)
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Checks whether the local claim is read-only for the attribute profile. A profile without its own read-only
+     * value inherits the global read-only value of the claim.
+     *
+     * @param localClaim                 Local claim.
+     * @param readOnlyProfilePropertyKey Read-only property key of the attribute profile.
+     * @return True if the claim is read-only for the attribute profile.
+     */
+    private static boolean isReadOnlyForAttributeProfile(LocalClaim localClaim, String readOnlyProfilePropertyKey) {
+
+        String profileReadOnlyValue = localClaim.getClaimProperty(readOnlyProfilePropertyKey);
+        if (StringUtils.isNotBlank(profileReadOnlyValue)) {
+            return Boolean.parseBoolean(profileReadOnlyValue);
+        }
+        return Boolean.parseBoolean(localClaim.getClaimProperty(ClaimConstants.READ_ONLY_PROPERTY));
     }
 }

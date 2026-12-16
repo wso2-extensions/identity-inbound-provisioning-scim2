@@ -22,6 +22,7 @@ import org.wso2.carbon.identity.core.context.model.Flow;
 import org.wso2.carbon.identity.core.context.IdentityContext;
 import org.wso2.carbon.identity.jaxrs.designator.PATCH;
 import org.wso2.carbon.identity.scim2.common.impl.IdentitySCIMManager;
+import org.wso2.carbon.identity.scim2.common.utils.SCIMCommonUtils;
 import org.wso2.carbon.identity.scim2.provider.util.SCIMProviderConstants;
 import org.wso2.carbon.identity.scim2.provider.util.SupportUtils;
 import org.wso2.charon3.core.exceptions.CharonException;
@@ -237,6 +238,7 @@ public class MeResource extends AbstractResource {
             // create charon-SCIM me resource manager and hand-over the request.
             MeResourceManager meResourceManager = new MeResourceManager();
 
+            SCIMCommonUtils.setThreadLocalIsMeEndpointPatchRequest(true);
             SCIMResponse response = meResourceManager.updateWithPATCH(
                     userId, resourceString, userManager, attribute, excludedAttributes);
 
@@ -246,6 +248,8 @@ public class MeResource extends AbstractResource {
             return handleCharonException(e);
         } catch (FormatNotSupportedException e) {
             return handleFormatNotSupportedException(e);
+        } finally {
+            SCIMCommonUtils.unsetThreadLocalIsMeEndpointPatchRequest();
         }
     }
 
